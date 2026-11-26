@@ -1,0 +1,60 @@
+--- nonadj11 (sparse): PAIRS=[5, 7, 9, 11, 14, 16, 18, 20, 23, 25, 27] ---
+weight copies: 19 (from 30 layers); executed depth: 30
+  layer   0    -> copy 0
+  layer   1    -> copy 1
+  layer   2    -> copy 2
+  layer   3    -> copy 3
+  layer   4    -> copy 4
+  layers  5- 6 -> copy 5 <- aliased
+  layers  7- 8 -> copy 7 <- aliased
+  layers  9-10 -> copy 9 <- aliased
+  layers 11-12 -> copy 11 <- aliased
+  layer  13    -> copy 13
+  layers 14-15 -> copy 14 <- aliased
+  layers 16-17 -> copy 16 <- aliased
+  layers 18-19 -> copy 18 <- aliased
+  layers 20-21 -> copy 20 <- aliased
+  layer  22    -> copy 22
+  layers 23-24 -> copy 23 <- aliased
+  layers 25-26 -> copy 25 <- aliased
+  layers 27-28 -> copy 27 <- aliased
+  layer  29    -> copy 29
+--- contig11 (same pairs, contiguous): PAIRS=[5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16] ---
+weight copies: 19 (from 30 layers); executed depth: 30
+  layer   0    -> copy 0
+  layer   1    -> copy 1
+  layer   2    -> copy 2
+  layer   3    -> copy 3
+  layer   4    -> copy 4
+  layers  5-12 -> copy 5 <- aliased
+  layers 13-17 -> copy 13 <- aliased
+  layer  18    -> copy 18
+  layer  19    -> copy 19
+  layer  20    -> copy 20
+  layer  21    -> copy 21
+  layer  22    -> copy 22
+  layer  23    -> copy 23
+  layer  24    -> copy 24
+  layer  25    -> copy 25
+  layer  26    -> copy 26
+  layer  27    -> copy 27
+  layer  28    -> copy 28
+  layer  29    -> copy 29
+--- band21 (all in-band contiguous): PAIRS=[5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27] ---
+weight copies: 9 (from 30 layers); executed depth: 30
+  layer   0    -> copy 0
+  layer   1    -> copy 1
+  layer   2    -> copy 2
+  layer   3    -> copy 3
+  layer   4    -> copy 4
+  layers  5-12 -> copy 5 <- aliased
+  layers 13-22 -> copy 13 <- aliased
+  layers 23-28 -> copy 23 <- aliased
+  layer  29    -> copy 29
+
+Pseudocode (the patch, verbatim semantics):
+    for k in PAIRS:            # in list order
+        layers[k+1] = layers[k]   # pointer alias; consecutive pairs chain
+    # execution runs ALL L layers; only physical weight copies collapse
+
+copy-count summary: nonadj11=19, contig11=19, band21=9
