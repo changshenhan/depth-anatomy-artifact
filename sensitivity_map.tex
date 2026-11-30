@@ -1,0 +1,230 @@
+\documentclass[11pt]{article}
+\usepackage[review]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage{hyperref}
+\title{Repeated Compute Is Cheap, Repeated Weights Are Not: The Modular Anatomy of Depth in Small Language Models}
+\author{Anonymous submission}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Take one mid-network segment of a 30-layer language model --- layers 6--9 --- and do three different things to it. Delete its three later layers entirely: perplexity rises $1.54\times$. Run all four layers a second time with their own weights: $1.61\times$. Collapse the same four layers onto a single weight copy (so one layer's function executes in four seats): $8{,}059\times$. Same segment, three fates, three orders of magnitude apart. Depth is tolerant of \emph{compute} and intolerant of \emph{function identity}: skip a pass, add a pass --- but never swap in a different function to run it.
+
+We map every adjacent-layer position of two families --- MobileLLM (125M--600M) and Qwen2.5-0.5B; 122 replay positions plus delete and true-repeat controls. The anatomy conserves: an elevated head module in every family (peak position family-specific: $k{=}3$ vs $k{=}0$), a tail anchored at the last pair, an extensible middle. Delete is nearly free across the middle ($1.07$--$1.4\times$) but lethal at the head mouth ($k{=}0$: up to $21{,}982\times$). Replay spans four orders of magnitude, governed by \emph{which} weights are replayed (seed identity: neighboring blocks differ $109\times$) times \emph{how often}; true repeat attenuates the seed axis to a faint echo. Composition is never independent ($5\times$ over the null at eleven sparse pairs; $+31\times$ under contiguous merging): untrained weight sharing licenses roughly two pairs, while 13--17\% of depth re-runs at $\le 2\times$ on MobileLLM. GLM-5.4's 35\% looped fraction sits beyond both untrained budgets: it had to be trained [3]. Repeated compute is cheap; repeated weights are not.
+\end{abstract}
+
+\section{Introduction}
+Looped depth [2] --- running a shared segment of transformer layers multiple times per token --- has moved from a 2019 idea [1] to production: GLM-5.4 [3] loops a 28-layer segment twice at 750B scale, and recurrent-depth latent reasoners [5] and Inkling~2~Mini [4] shipped multi-pass mid-layers alongside it. MobileLLM [6] --- the very family we measure --- ships immediate block-wise weight sharing as a designed-in option; vendor narratives present looping as free depth. But behind the placement question every implementer faces (\emph{which} layers should a loop reuse?) lies an older, larger one that neither the loop literature nor the depth-scaling literature has measured directly: \emph{what is depth made of, and what does growing it buy?}
+
+We answer both with one instrument family, applied at every adjacent-layer position of two model families --- 122 replay positions in total --- plus delete and true-repeat controls. \emph{Delete} skips a layer entirely (in a residual network, deletion and zeroing are the same operation). \emph{Replay} binds a layer's neighbor to its weights, so one weight copy executes twice. Delete asks \emph{is this layer needed}; replay asks \emph{can this computation be reused}. The two answers turn out to be almost uncorrelated, and together they expose a modular anatomy that neither operator reveals alone.
+
+\textbf{Contributions.}
+(1)~\textbf{A modular anatomy of depth} (\S3--\S5): in boundary-distance coordinates, every family shows an elevated head module (present in all; peak position family-specific), a tail anchored at the last pair, and an extensible middle --- 30$\to$40 layers inserts ten interchangeable positions and no new stage.
+(2)~\textbf{Two operators, two worlds} (\S6): deletion is nearly free across the middle ($1.07$--$1.4\times$; lethal at the head module's mouth in both families, and additionally at MobileLLM's band gate, up to $21{,}982\times$), while replay spans four orders of magnitude with structure deletion probes cannot see --- depth's middle is growth stock for deletion, and replay's poison is function identity, not repetition.
+(3)~\textbf{The seed-layer law} (\S7): replay harm is governed by \emph{which} weights execute repeatedly (neighboring loop blocks differ $109\times$) times \emph{how often} --- a variable invisible to the single-pair map that the loop-placement discussion has never included.
+(4)~\textbf{Two budgets} (\S8): the \emph{weight-sharing} budget is small --- replay composition is never independent ($5\times$ over the multiplicative null at 11 sparse pairs; $31\times$ more under contiguous merging at fixed copy count), so untrained sharing licenses roughly two pairs. The \emph{repetition} budget is separate, family-specific, and larger: re-running 13--17\% of depth costs $\le 2\times$ on MobileLLM (Qwen's repeats run $2$--$6\times$ dearer). GLM-5.4's looped fraction (35\%) sits beyond both untrained budgets --- which is why it had to be trained [3].
+
+
+
+\section{Related Work}
+Our measurements sit at the junction of three literatures that have not been compared before. The deletion literature (ShortGPT [6]) reports a near-flat middle at 7B scale --- our delete axis reproduces that at three small scales and adds the lethal head mouth/gate it does not probe. The layer-collapse literature (LaCo [6]) merges redundant layers into preceding ones --- which is our replay operator with averaging and tuning; our maps quantify its \emph{untrained} danger boundary (spans that collapse catastrophically before any averaging can rescue them). The sharing-as-design literature (MobileLLM's immediate block-wise sharing [6]) ships adjacent-segment sharing untrained --- our single-pair band confirms its sparse intuition while bounding its dense regime. Elastic-depth looped models [6] tune loop counts, and shared-block LoRA [6] trains the shared weights; neither measures \emph{where} sharing is safe, which is the question these maps answer.
+
+\section{Instrument}
+\textbf{Single-pair aliasing.} We patch llama.cpp with a mode that aliases exactly one adjacent layer pair: layers[$k{+}1$] is bound to layers[$k$]'s weights (whole-layer pointer aliasing); all other layers stay fully independent. Execution runs every layer; only the physical weight copy collapses. This is the purest possible sensitivity probe --- one pair touched, twenty-eight layers untouched.
+
+\textbf{Operators.} Three layer-level operators are applied, one position (or segment) at a time, with all other layers untouched: \emph{replay} (aliasing: layers[$k{+}1$] binds to layers[$k$]'s weights; execution unchanged), \emph{delete} (\texttt{LLAMA\_ZERO\_LAYERS}: listed layers are skipped entirely --- in a residual network, deletion and zeroing are the same operation), and \emph{true repeat} (\texttt{LLAMA\_BLOCK\_REPEAT$=a{:}b$}: the segment $[a,b]$ executes a second time with each layer using its own weights --- compute doubles, no weight sharing). Replay changes \emph{which} weights a position uses; delete changes \emph{whether} it runs; repeat changes \emph{how many times} it runs.
+
+\textbf{Models and protocol.} MobileLLM-125M [6] (30 layers) primary; 350M (32 layers) and 600M (40 layers) replication ladders; Qwen2.5-0.5B-Instruct (24 layers, official Q8\_0) as the second family --- all with the identical instrument ported to each build path. Throughput: \texttt{llama-bench}, tg128, 3 repetitions, median. Quality: held-out perplexity on a 1.7~MB English corpus (100 chunks). Baselines (no sharing): ppl $\approx 11.5$ (125M), $305$ t/s. Build: Linux gcc 13.3, CPU-only, aligned within $+9.1\%$ of stock. Code, the full 122-point maps, and the instrument patches are released at \url{https://anonymous.4open.science/r/depth-anatomy-artifact-DEAD}.
+
+\textbf{Validity.} An aliased model is not a trained looped model. All claims in this paper concern \emph{untrained} inference-time sharing; trained-loop behavior requires loop-structured retraining, which we flag as future work. The gap is not verbal but measured --- and it is semantics-specific: untrained \emph{weight-sharing} collapse costs four orders of magnitude ($18{,}869\times$, \S8), while untrained \emph{true repetition} of even the whole network costs $629\times$ (\S6); looping was never the problem --- sharing is. Two placements (prefix-grouped and middle-loop) were separately validated to produce placement-independent quality collapse, so the single-pair map's placement is not a confound for its quality signal.
+
+\section{The Layer-Sensitivity Map}
+
+Sharing the pair at position $k$ (layers $k$ and $k{+1}$) for all $k \in \{0..28\}$:
+
+\begin{center}
+\scriptsize
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+$k$ & 0 & 1 & 2 & \textbf{3} & 4 & 5--11 & 12 & 13--21 & 22 \\
+\midrule
+ppl & 25.2 & 15.7 & 14.4 & \textbf{121.2} & 16.2 & 13.0--16.2 & 22.4 & 13.2--17.4 & 21.8 \\
+$\times$baseline & 2.2 & 1.4 & 1.3 & \textbf{10.5} & 1.4 & 1.13--1.41 & 1.9 & 1.15--1.51 & 1.9 \\
+\bottomrule
+\end{tabular}
+\newline
+\begin{tabular}{lrrrrrrr}
+\toprule
+$k$ & 23 & 24 & 25 & 26 & 27 & \textbf{28} & (28 pairs total span 0--28) \\
+\midrule
+ppl & 13.6 & 13.2 & 13.7 & 14.8 & 14.4 & \textbf{25.1} &  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Throughput is flat across all positions (350--424 t/s vs. the 338 t/s unshared baseline in the same build: neutral to slightly positive): sharing one pair costs nothing measurable in speed anywhere, so the entire sensitivity is functional, not architectural (throughput itself sits far below any roofline ridge [6]).
+
+\textbf{Four structures.}
+(1)~A \emph{sacred pair} at $k{=}3$: sharing layers 3--4 costs $10.5\times$ perplexity while its neighbors cost $1.3$--$1.4\times$ --- a $9.3\times$ spread against the least harmful pair ($k{=}8$, ppl 13.0).
+(2)~\emph{Lethal boundaries}: the stem pair ($k{=}0$) and the tail pair ($k{=}28$) each cost $2.2\times$.
+(3)~\emph{Periodic sub-peaks} at $k{=}12$ and $k{=}22$ (spacing 10), unexplained and stated as such.
+(4)~A \emph{shareable band} covering $20{+}$ pairs at $1.13$--$1.51\times$ baseline.
+
+\section{Two-Band Geometry Partially Explains the Map}
+Activation probes (per-layer residual-stream statistics on a fixed probe batch) reveal a two-band geometry: a shallow transition band ($k{=}0$--$3$; inter-layer cosine $0.58$--$0.87$, norm ratio growing to $1.8$) and a deep steady-state band ($k{=}4$ onward; cosine $0.93$--$0.97$, near-identity dynamics), with a tail transition repeating the pattern. Within the MobileLLM steady band, inter-layer cosine significantly predicts replay harm (Spearman $\rho=-0.53$, $p{=}0.003$; $\rho=-0.42$ inside the band), while norm ratio does not --- and a norm-rescale experiment shows amplitude compensation recovers only 19% of the sacred pair's harm: geometry bounds part of the damage, position drives the rest. The law does not strengthen with scale --- at 350M it is marginal ($\rho=-0.36$, $p{=}0.055$), at 600M absent ($\rho=-0.10$) --- and its violations are structured: positional landmarks (the $k{=}26$ sub-peak, the tail pair) carry harm at cosine values that predict safety. The defensible form: \emph{cosine predicts harm inside the steady band; landmarks carry harm cosine does not explain}. Production loop engineering independently corroborates the amplitude channel: GLM-5.4's gated progressive updates exist because ``directly overwriting hidden states causes activation norms to blow up across iterations'' [3].
+
+\section{Modular Anatomy Across Scale}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figs/F10_boundary_coords.png}
+\caption{\small The same 99-point map in boundary-distance coordinates. Head peaks align in head-distance (left); tail peaks align in tail-distance (right); the middle is flat in both.}
+\label{fig:coords}
+\end{figure}
+\textbf{The right coordinates.} Plotting the maps against absolute layer index $k$ hides their structure; plotting against \emph{boundary distance} reveals it (Fig.~\ref{fig:coords}). Within MobileLLM, the replacement peaks sit at the same \emph{head-distance} ($k{=}0$ stem, $k{=}3$ sacred --- a head module spanning layers 0--3), and every model's tail peak sits at the same \emph{tail-distance} ($k{=}L{-}2$: layers 28/30/38 of 30/32/40-layer models --- anchored exactly two layers from the end). Across families the elevated head module conserves while its peak position shifts (MobileLLM's at $k{=}3$, Qwen's at $k{=}0$); the tail anchor conserves outright. The middle simply extends: growing 30$\to$40 layers inserts ten positions inside the flat band and no new peak. Depth growth adds length to one phase; it does not add phases.
+
+\medskip
+\noindent\textbf{Cross-model conservation detail.}
+
+\begin{center}
+\scriptsize
+\begin{tabular}{lrrrrrrrrrrrrr}
+\toprule
+$k$ & 0 & 1 & 2 & \textbf{3} & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 & 12 \\
+\midrule
+350M ppl & 140.9 & 10.8 & 11.5 & \textbf{683.6} & 11.0 & 10.4 & 10.2 & 10.8 & 12.3 & 10.3 & 10.0 & 10.6 & 11.1 \\
+$\times$base & 15.5 & 1.19 & 1.27 & \textbf{75.4} & 1.22 & 1.15 & 1.13 & 1.19 & 1.36 & 1.14 & 1.11 & 1.17 & 1.23 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Back half ($k{=}13$--$28$): $9.9$--$11.6$ with one strong sub-peak at $k{=}26$ (ppl 19.1, $2.1\times$); completing the true 31-pair map, the tail pair $k{=}30$ costs $26.9$ ($2.97\times$) --- the lethal tail replicates. At 600M (40 layers, 39 pairs): sacred pair $34.2$ ($4.1\times$), stem $23.3$ ($2.8\times$), tail $11.5$ ($1.39\times$, the mildest of the family), and a flat band spanning $k{=}4$--$33$ at $1.1$--$1.3\times$ (baselines: 125M ppl $11.55$, 350M $9.06$, 600M $8.29$).
+
+Three structures conserve across the MobileLLM scales: (1)~the sacred pair at $k{=}3$ reproduces at the same position in all three models ($10.5\times$ / $75.4\times$ / $4.1\times$); (2)~boundary pairs stay the most dangerous outside the sacred pair (stem $2.2\times$ / $15.6\times$ / $2.8\times$; tail $2.2\times$ / $2.97\times$ / $1.39\times$); (3)~the shareable band reproduces, covering the same mid-network span. \textbf{Scaling claim}: position structure is conserved, but \emph{every amplitude is non-monotonic in scale} --- sacred $10.5 \to 75.4 \to 4.1$, stem $2.2 \to 15.6 \to 2.8$, tail $2.2 \to 2.97 \to 1.39$ (125M/350M/600M). The 350M model is the most functionally differentiated of the family at every landmark (its sacred pair, ppl 683.6, is the single largest harm measured in this study), and its $k{=}26$ sub-peak has no counterpart at this amplitude in the other models --- mid-network functional differentiation does not scale smoothly. \textbf{Second family.} All of this replicates on Qwen2.5-0.5B (24 layers, 23 pairs, official Q8\_0) with the same instrument ported to its build path: the head module is elevated ($k{=}0..3$, though its peak sits at $k{=}0$, $110\times$ --- peak position is family-specific, the elevated module is not), the tail anchor conserves ($k{=}22$, the last pair, $2.44\times$), the mid-band stays near-free ($1.15$--$1.90\times$) with its own sub-peaks ($k{=}15$, $k{=}19$), and the stem-layer delete catastrophe conserves ($3{,}062\times$). Family-specific: where the head peak sits, whether the band gate deletes badly ($k{=}4$: $10.9\times$ on MobileLLM vs $1.35\times$ on Qwen), and how dear true repetition is (Qwen's repeats cost $2$--$6\times$ more than MobileLLM's at matched segments).
+
+Weight-space geometry is likewise conserved within MobileLLM --- all 87 pairs measured in each model's common 29-pair window (MobileLLM's full maps hold 99; both families together hold 122 replay positions) have weight cosine $<0.01$, with the sacred pair ranked 7th/23rd/28th of those 29 within its own model --- so the map's information lives in execution space, not parameter space (\S9, R2).
+
+\section{Two Operators, Two Worlds}
+Delete and replay are opposite questions --- \emph{is this layer needed} vs.\ \emph{can its computation be reused} --- and the network answers them almost independently. We add a second operator to the instrument: \texttt{LLAMA\_ZERO\_LAYERS} skips listed layers entirely (in a residual network, deletion and zeroing are the same operation) and compare at matched positions:
+
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule
+position & replay (tie) & delete (zero) & divergence \\
+\midrule
+sacred $k{=}3$ & $10.5\times$ & $\mathbf{1.16\times}$ & $9.1\times$ \\
+in-band $k{=}8$ & $1.13\times$ & $1.13\times$ & $1.0\times$ \\
+tail $k{=}28$ & $2.17\times$ & $1.15\times$ & $1.9\times$ \\
+contiguous $\{6,7,8\}$ & $8{,}059\times$ & $\mathbf{1.54\times}$ & $\mathbf{5{,}236\times}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figs/F11_operators.png}
+\caption{\small F11: the full 29-point map under three operators --- replay (tie), delete (zero), and true block-repeat. Replay carries the structure; delete is flat except the head module's mouth and gate; true loops are tame.}
+\label{fig:ops}
+\end{figure}
+
+A full 29-point delete map sharpens the picture (Fig.~\ref{fig:ops}). Deletion is nearly free at 26 of 29 positions ($1.07$--$1.4\times$) --- but not everywhere: \textbf{deleting layer 0 costs $1{,}705\times$} and \textbf{deleting layer 4 costs $10.9\times$} (mild $1.84\times$ at $k{=}23$). The delete axis has its own modular structure --- the head module's mouth and gate are lethal, its interior and the entire middle are redundancy stock --- and its danger positions are \emph{disjoint} from the replay axis's: $k{=}4$ deletes for $10.9\times$ yet replays for only $1.40\times$, while $k{=}3$ replays for $10.5\times$ yet deletes for $1.16\times$. \textbf{The sensitivity map measures replay harm, not layer importance} --- at $k{=}3$ the map says $10.5\times$ but deletion says $1.16\times$: the sacred pair's harm is not ``layers 3--4 are indispensable'' but ``replaying layer 3's weights in layer 4's seat is catastrophic''. \textbf{What depth buys is deletability, not capability}: the middle layers added by scaling are exactly the ones that delete for free --- growth stock, not new stages. ``Layer importance'' language conflates the two axes.
+
+\textbf{True loops are tame where replay is poison.} A third operator --- \texttt{LLAMA\_BLOCK\_REPEAT}, which executes a segment twice with each layer using \emph{its own} weights (compute $\times$2, no replay) --- settles the semantics: repeat 6:9 costs $1.61\times$ and repeat 5:9 costs $2.05\times$, where the replay-style merges of the same spans cost $8{,}059\times$ and $74\times$. The $109\times$ seed contrast \emph{collapses} under true looping (repeat 6:9 vs 5:9: $1.61$ vs $2.05\times$ at 125M, $1.83$ vs $2.25$ at 350M, $1.69$ vs $2.08$ at 600M --- gaps of $1.2$--$1.3\times$ --- and $4.06$ vs $9.47\times$ on Qwen, a gap of $2.3\times$): the seed axis belongs to weight replay; repeated execution carries only a faint residue. Seed-aware design therefore matters principally for weight-sharing schemes (merge/fold). The delete axis's danger set is likewise conserved: deleting layer 0 costs $1{,}705\times$ / $21{,}982\times$ / $2{,}362\times$ and layer 4 costs $10.9\times$ / $121\times$ / $3.6\times$ (125M/350M/600M), while mid-band deletion stays at $1.07$--$1.13\times$ everywhere --- position conserved, amplitude non-monotonic, 350M amplifying as on every other axis. Across six key segments, true loops cost $1.1$--$8.7\times$ (mid-band) and $629\times$ for the whole network twice --- versus four orders of magnitude for replay. The decomposition is sharp: \emph{repeated compute is cheap; repeated weights are the risk.}
+
+\section{The Seed-Layer Law}
+Replay harm is not a function of segment length alone. We fitted a single-variable span model on three mass-sharing points ($\mathrm{ratio} \propto \mathrm{span}^{3.2}$), pre-registered its predictions for eight unmeasured configurations, and then measured them. The model failed in both directions (errors $1.1\times$--$23\times$, non-monotonic in span) --- and the failure pattern identifies the missing variable:
+
+\begin{center}
+\small
+\begin{tabular}{lrlrr}
+\toprule
+config & pairs & execution & ratio & span-model error \\
+\midrule
+c2 & 2 & w6 $\times$3 & $18.9\times$ & $10\times$ over \\
+\textbf{c3} & 3 & \textbf{w6 $\times$4} & $\mathbf{8{,}059\times}$ & $17\times$ under \\
+c4 & 4 & w5 $\times$5 & $74.2\times$ & $13\times$ over \\
+c6 & 6 & w5 $\times$7 & $632\times$ & $4.5\times$ over \\
+c7 & 7 & w5 $\times$8 & $1{,}087\times$ & $4\times$ over \\
+c8b & 8 & w14 $\times$9 & $1{,}052\times$ & $6\times$ over \\
+c4two & 4 & w5,w13 $\times$3+3 & $8.2\times$ & $23\times$ over \\
+c15 & 15 & w5,w13 $\times$8+8 & $5{,}595\times$ & $1.1\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The decisive contrast is \textbf{c3 vs c4}: neighboring blocks of nearly equal depth in the same flat band differ by $109\times$ ($w_6$ executed 4$\times$ costs $8{,}059\times$; $w_5$ executed 5$\times$ costs $74.2\times$). The variable the span model lacks is \emph{seed identity} --- \emph{whose} weights get replayed. Once the seed is ``safe'', span re-emerges as dominant (seed-5 ladder: $74 \to 632 \to 1{,}087 \to 1{,}802 \to 18{,}869$, smooth; c8b $w_{14} \times 9 \approx$ c7 $w_5 \times 8$). The law is therefore two-variable:
+
+\begin{center}
+\emph{replay harm} $\approx f(\text{seed identity},\ \text{execution depth})$.
+\end{center}
+
+Two consequences. \textbf{The single-pair map cannot see the seed axis}: layer 6 measures $1.39\times$ as a single pair yet blooms to $8{,}059\times$ at depth 4, while layer 5 ($1.32\times$) stays tame to depth 8+ --- single-replacement sensitivity and multi-execution tolerance are different measurements of a layer. \textbf{Weight-sharing placement has a first-layer problem}: for any loop segment, the identity of the segment's \emph{first} layer (whose weights execute repeatedly) matters as much as the segment's position or length --- a design degree of freedom no prior loop-placement discussion includes, because no prior measurement could see it.
+
+\section{Out-of-Sample Composition: Prediction vs.\ Measurement}
+The single-pair map makes a falsifiable promise: multi-pair costs should be predictable from it. Before any multi-pair measurement, we registered two composition models --- \emph{additive} ($\mathrm{ppl} = \mathrm{base} + \sum_k \Delta\mathrm{ppl}_k$) and \emph{multiplicative} ($\mathrm{ppl} = \mathrm{base} \cdot \prod_k r_k$) --- then measured three held-out configurations:
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+config & additive & multiplicative & \textbf{measured} & verdict \\
+\midrule
+$\{8,14\}$ (distant, in-band) & 14.66 & 14.87 & \textbf{15.25} & multiplicative hits (+2\%) \\
+$\{8,10\}$ (near, in-band) & 17.01 & 17.54 & \textbf{19.29} & exceeds both (+10\%) \\
+$\{3,8\}$ (sacred + benign) & 122.6 & 136.3 & \textbf{183.4} & exceeds multiplicative (+35\%) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Three findings. (1)~Distant in-band pairs compose multiplicatively and independently. (2)~Nearby in-band pairs interact: sharing $k{=}8$ amplifies the harm of $k{=}10$ beyond both nulls. (3)~Composing the sacred pair with anything is super-multiplicative. Composition is therefore \emph{not independent}: single-pair maps alone under-predict real multi-pair loops.
+
+\textbf{Composition never stays independent.} Scaling composition up inside the band destroys the null completely. Eleven \emph{non-adjacent} in-band pairs --- each individually near-free --- jointly cost $674$ ppl ($58.4\times$ baseline, $5.0\times$ the multiplicative null); twenty-one contiguous pairs collapse into three untrained loop blocks and cost $217{,}938$ ppl ($18{,}869\times$ baseline, $158\times$ the null) --- while throughput moves the \emph{other} way ($647$ vs.\ $305$--$338$ t/s baseline: the merged model is faster and broken at the same time). The composition budget of the single-pair map therefore does not extrapolate: interactions dominate past roughly ten pairs.
+
+\textbf{The phase transition: merging becomes looping.} A controlled midpoint isolates the mechanism. Eleven pairs chosen as a contiguous run (5--11, 13--16, a different pair set in the same band) chain-collapse into two untrained loop blocks and cost $20{,}819$ ppl ($1{,}802\times$ baseline, $136\times$ the null) at identical copy count to the sparse selection ($19 = 19$, map-verified). Harm tracks the longest repeated span ($2 \to 8 \to 10$ layers), not copy savings: past contiguous merging the model is no longer ``a smaller model'' --- it is an untrained \emph{weight-sharing} loop, the catastrophic object ($18{,}869\times$ dense), distinct from a true repeated-execution loop ($629\times$, \S6). The seed contrast behaves the same way: $109\times$ under replay (\S7), $1.2$--$1.3\times$ (MobileLLM) and $2.3\times$ (Qwen) under true looping --- the seed axis belongs to weight replay.
+
+\textbf{Budgets, scale-invariance, and a falsifiable prediction.} The interaction excess is scale-invariant: the same 11 sparse pairs cost $475$ ppl at 350M ($9.1\times$ the null) and $187$ ppl at 600M ($8.7\times$) --- absolute harm falls as the band flattens, but the excess over the null does not shrink ($5.0\times$ / $9.1\times$ / $8.7\times$), so cheaper per-pair costs do not buy composition budget, and the ``at most $\sim$2 untrained pairs'' rule (R3) holds at every scale. The repetition budget is a different curve: re-running 13--17\% of depth costs $\le 2\times$ on MobileLLM, while the whole network twice costs $629\times$ (Fig.~\ref{fig:budget}). GLM-5.4's looped fraction, 28/80 = 35\%, sits between these regimes --- an untrained extrapolation places its sharing-free harm at roughly $9$--$26\times$ (log-linear fit $9.3\times$; power-law, exponent $3.0$, gives $26\times$) --- a range that is falsifiable the moment GLM-5.4's weights land, and one that explains why such a model must be trained rather than assembled.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figs/F12_budget.png}
+\caption{\small F12: the repetition budget --- untrained true-repeat harm vs looped fraction. 13--17\% of depth re-runs at $\le 2\times$; the whole network twice costs $629\times$; GLM-5.4's 35\% sits between the budgets; fitting the four points extrapolates its untrained harm to $9$--$26\times$ depending on fit form --- a falsifiable prediction for the promised weights release.}
+\label{fig:budget}
+\end{figure}
+
+\section{Placement Rules for Looped Models}
+\textbf{R1: Never touch boundary pairs.} Boundary pairs are the most dangerous replay positions outside the sacred pair in every model measured: stem $2.2\times$/$15.6\times$/$2.8\times$ and tail $2.2\times$/$2.97\times$/$1.39\times$ (MobileLLM 125M/350M/600M); Qwen2.5-0.5B confirms both ends --- stem pair $110\times$ and tail pair $2.44\times$. The amplitudes drift; the rule does not. Production loop segments correctly exclude them.
+\textbf{R2: Probe before placing.} The sacred pair ($k{=}3$) is invisible to weight-space inspection in \emph{all three} models: every one of the 87 measured adjacent pairs (the 29-pair common window of each model; the full maps hold 99) has weight cosine $<0.01$, and $k{=}3$ ranks 7th, 23rd, and 28th \emph{of those 29} by weight cosine (125M/350M/600M) --- at 600M the most harmful pair is nearly the \emph{least} weight-similar. Placement must be measured with output-side probes, not assumed from weights.
+\textbf{R3: The band licenses at most $\sim$2 untrained pairs.} Pairs compose non-independently and interactions explode with count: 11 sparse in-band pairs already cost $58\times$ (\S8). Untrained sharing beyond roughly two pairs is not licensed by the single-pair map; beyond that, the segment must be \emph{trained} as a loop.
+\textbf{R4: This explains where a \emph{trained} loop should sit --- and, at least as much, what it must be trained \emph{for}.} GLM-5.4's 28-of-80 middle segment sits exactly where our maps predict looping is cheapest. Our measurements refine the cost accounting: true repetition is gentle (a 4-layer segment re-runs at $1.6$--$2.1\times$; the whole network twice at $629\times$), while untrained weight \emph{sharing} of the same segments is catastrophic ($8{,}059\times$; $18{,}869\times$ dense). A trained loop is not ``sharing without cost'' --- it is training that makes shared weights replayable, which is exactly what GLM-5.4's continued training from a pre-trained base accomplishes [3]. The target of the classic ``looping is not free'' critique should accordingly move: the tax sits on \emph{weight sharing} (a merge tax), not on looping itself.
+\section{Conclusion}
+
+Depth in small language models is a sandwich: a fixed-size head whose interior is the most replay-dangerous real estate, a tail anchored at the last pair, and a middle that exists to be deleted. The middle is where scaling adds length without adding stages; it is also where loop segments belong --- once trained. Our three-operator atlas separates the two questions a practitioner actually faces: deletion is nearly free (pruning faces a flat landscape), true repetition is gentle (looping itself is not the tax), and weight replay is catastrophic in a pattern governed by seed identity and depth (merge/fold compression sits on a minefield that per-layer importance scores cannot see). The two untrained budgets --- roughly two shared pairs, versus 13--17\% of depth re-runnable --- bracket where trained looping must begin, and the $9$--$26\times$ extrapolation at GLM-5.4's 35\% looped fraction is falsifiable the moment its weights land.
+
+\section{Limitations}
+Two families (MobileLLM, Qwen2.5), one device tier, $r{=}3$. The family boundary is now partially lifted: the sandwich anatomy replicates on Qwen2.5-0.5B, though peak positions within the head module are family-specific (\S5). The corpus boundary is partially lifted: on a second corpus from a different domain (technical documentation, 46\,KB), the 125M structure ordering conserves --- sacred $\times 9.6$ $\gg$ tail $\times 2.0$ $\gg$ in-band $\times 1.17$ (vs.\ $\times 10.5 \gg \times 2.2 \gg \times 1.13$ on the primary corpus) --- though its small size inflates the error bars, so we claim ordering conservation, not amplitude identity. Amplitude scaling laws and the cosine law's scope remain open. Counter-based mechanism separation is future work. All sharing here is untrained: our quality numbers measure the cost of \emph{untrained} structural surgery, not of trained looped models. The maps are properties of these trained models' layer functions; we do not claim they transfer across checkpoints.
+
+\section*{References}
+\begin{enumerate}
+\item M. Dehghani et al. Universal Transformers. ICLR 2019.
+\item A. Giannou et al. Looped Transformers as Programmable Computers. ICML 2023.
+\item Z.ai. GLM-5.4 blog: loop transformer at 750B. 2026-11-23. \url{https://z.ai/blog/glm-5.4}
+\item Thinking Machines. Inkling-2-Mini: loop-architecture model. Nov 2026. \url{https://huggingface.co/thinkingmachines/Inkling-2-Mini}
+\item J. Geiping et al. Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach. NeurIPS 2025.
+\item S. Williams et al. Roofline. CACM 2009.
+\item Z. Liu et al. MobileLLM. ICML 2024.
+\item LoopFormer: elastic-depth looped transformers for latent reasoning. OpenReview, 2026. (Adaptive loop \emph{counts} for train/infer mismatch; orthogonal to placement, which we measure.)
+\item Looped-DiT: looped diffusion transformer with layer-wise LoRA. Sep 2026. (A \emph{training-side} remedy for shared blocks; our map is the \emph{measurement-side} predictor of where sharing is safe.)
+\item X. Men et al. ShortGPT: layers in large language models are more redundant than expected. ACL 2024. (Deletion-side redundancy at 7B scale; our delete axis reproduces the near-flat middle at three small scales.)
+\item Y. Yang et al. LaCo: large language model pruning via layer collapse. EMNLP 2024 Findings. (Collapse = our replay operator applied with averaging and tuning; our maps quantify its untrained danger boundary.)
+\end{enumerate}
+
+\end{document}
