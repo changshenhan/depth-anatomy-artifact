@@ -10,6 +10,8 @@ Layer-sensitivity maps for depth sharing in small language models (MobileLLM 125
 
 ## Reproducing a sweep
 
+One-click: `bash run_all.sh mobilellm` or `bash run_all.sh crossfam` (runs every sweep in the paper, logs to a timestamped file).
+
 ```bash
 # single pair k (0..L-2)
 LLAMA_ALIAS_PAIR=$k ./build/bin/llama-perplexity -m model.gguf -f corpus.txt -t 8 -ngl 0 --chunks 100
